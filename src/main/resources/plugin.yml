@@ -1,20 +1,6 @@
-name: ChaosItems
+name: ItemsChaos
 version: 1.0.0
-main: gg.chaossmp.chaositems.ChaosItems
+main: gg.chaossmp.itemschaos.ItemsChaos
 api-version: '1.21'
 author: ChaosSMP
-description: Уникальные предметы и механики ChaosSMP
-
-softdepend:
-  - SkinsRestorer
-
-commands:
-  chaositems:
-    description: Управление предметами ChaosSMP
-    usage: /chaositems
-    permission: chaositems.admin
-
-permissions:
-  chaositems.admin:
-    description: Управление ChaosItems
-    default: op
+description: Кастомные предметы и механики ChaosSMP
