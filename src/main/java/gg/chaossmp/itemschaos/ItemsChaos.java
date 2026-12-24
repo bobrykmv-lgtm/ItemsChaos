@@ -3,27 +3,22 @@ package gg.chaossmp.itemschaos;
 import org.bukkit.*;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
-import org.bukkit.block.data.Ageable;
-import org.bukkit.command.Command;
-import org.bukkit.command.CommandSender;
-import org.bukkit.entity.Player;
-import org.bukkit.entity.Snowball;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
+import org.bukkit.command.*;
+import org.bukkit.entity.*;
+import org.bukkit.event.*;
 import org.bukkit.event.block.Action;
-import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.*;
-import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerItemConsumeEvent;
+import org.bukkit.event.player.*;
 import org.bukkit.inventory.*;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.inventory.meta.SkullMeta;
+import org.bukkit.inventory.meta.*;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.RayTraceResult;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 import java.io.File;
 import java.io.IOException;
@@ -33,21 +28,41 @@ public final class ItemsChaos extends JavaPlugin implements Listener {
 
     private NamespacedKey itemKey;
     private NamespacedKey bagKey;
+    private NamespacedKey cropDisplayKey;
 
     private final Random random = new Random();
-
     private final Map<UUID, Inventory> openBags = new HashMap<>();
     private final Map<UUID, String> openedBagIds = new HashMap<>();
-
-    private final Map<Location, Integer> cornCrops = new HashMap<>();
-    private final Set<Location> cabbageCrops = new HashSet<>();
-
-    private final Map<Location, Integer> cornGrowthTimers = new HashMap<>();
+    private final Map<Location, CropData> crops = new HashMap<>();
 
     private File bagsFile;
+    private File cropsFile;
+
     private org.bukkit.configuration.file.YamlConfiguration bagsData;
+    private org.bukkit.configuration.file.YamlConfiguration cropsData;
 
     private static final String BAG_TITLE = "Сумка";
+
+    private static final class BagHolder implements InventoryHolder {
+        private Inventory inventory;
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    private static final class CropData {
+        String type;
+        int stage;
+        UUID displayId;
+
+        CropData(String type, int stage, UUID displayId) {
+            this.type = type;
+            this.stage = stage;
+            this.displayId = displayId;
+        }
+    }
 
     @Override
     public void onEnable() {
@@ -55,12 +70,15 @@ public final class ItemsChaos extends JavaPlugin implements Listener {
 
         itemKey = new NamespacedKey(this, "custom_item");
         bagKey = new NamespacedKey(this, "bag_id");
+        cropDisplayKey = new NamespacedKey(this, "crop_display");
 
         loadBags();
+        loadCrops();
 
         getServer().getPluginManager().registerEvents(this, this);
 
         registerRecipes();
+        restoreCropDisplays();
         startCropGrowth();
 
         getLogger().info("ItemsChaos загружен.");
@@ -68,15 +86,16 @@ public final class ItemsChaos extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
-        for (UUID playerId : new HashSet<>(openBags.keySet())) {
-            saveBag(playerId);
+        for (UUID id : new HashSet<>(openBags.keySet())) {
+            saveBag(id);
         }
 
         saveBags();
+        saveCrops();
     }
 
     // =====================================================
-    // CUSTOM ITEMS
+    // ПРЕДМЕТЫ
     // =====================================================
 
     private ItemStack createItem(String id, Material material, String name) {
@@ -91,7 +110,6 @@ public final class ItemsChaos extends JavaPlugin implements Listener {
                 id
         );
 
-        // Модель из ресурс-пака
         meta.setItemModel(new NamespacedKey("chaossmp", id));
 
         item.setItemMeta(meta);
@@ -150,126 +168,115 @@ public final class ItemsChaos extends JavaPlugin implements Listener {
         meta.setLore(List.of("§7Вместимость: 9 слотов"));
 
         item.setItemMeta(meta);
+
         return item;
     }
 
+    private ItemStack stack(ItemStack item, int amount) {
+        ItemStack copy = item.clone();
+        copy.setAmount(amount);
+        return copy;
+    }
+
     // =====================================================
-    // ALL CRAFTING RECIPES
+    // КРАФТЫ
     // =====================================================
 
     private void registerRecipes() {
 
-        // СУМКА
-        ShapedRecipe bagRecipe = new ShapedRecipe(
+        Bukkit.removeRecipe(new NamespacedKey(this, "bag_recipe"));
+        Bukkit.removeRecipe(new NamespacedKey(this, "cabbage_recipe"));
+        Bukkit.removeRecipe(new NamespacedKey(this, "corn_recipe"));
+        Bukkit.removeRecipe(new NamespacedKey(this, "umbrella_recipe"));
+        Bukkit.removeRecipe(new NamespacedKey(this, "flashlight_recipe"));
+        Bukkit.removeRecipe(new NamespacedKey(this, "cheese_recipe"));
+        Bukkit.removeRecipe(new NamespacedKey(this, "tomato_recipe"));
+
+        ShapedRecipe br = new ShapedRecipe(
                 new NamespacedKey(this, "bag_recipe"),
                 bag()
         );
 
-        bagRecipe.shape(
-                "LLL",
-                "LSC",
-                "LLL"
-        );
+        br.shape("LLL", "LSC", "LLL");
+        br.setIngredient('L', Material.LEATHER);
+        br.setIngredient('S', Material.STRING);
+        br.setIngredient('C', Material.CHEST);
 
-        bagRecipe.setIngredient('L', Material.LEATHER);
-        bagRecipe.setIngredient('S', Material.STRING);
-        bagRecipe.setIngredient('C', Material.CHEST);
+        Bukkit.addRecipe(br);
 
-        Bukkit.addRecipe(bagRecipe);
-
-        // КАПУСТА
-        ShapelessRecipe cabbageRecipe = new ShapelessRecipe(
+        ShapelessRecipe cr = new ShapelessRecipe(
                 new NamespacedKey(this, "cabbage_recipe"),
                 cabbage()
         );
 
-        cabbageRecipe.addIngredient(Material.APPLE);
-        cabbageRecipe.addIngredient(Material.OAK_LEAVES);
-        cabbageRecipe.addIngredient(Material.OAK_LEAVES);
-        cabbageRecipe.addIngredient(Material.WHEAT);
-        cabbageRecipe.addIngredient(Material.CARROT);
+        cr.addIngredient(Material.APPLE);
+        cr.addIngredient(2, Material.OAK_LEAVES);
+        cr.addIngredient(Material.WHEAT);
+        cr.addIngredient(Material.CARROT);
 
-        Bukkit.addRecipe(cabbageRecipe);
+        Bukkit.addRecipe(cr);
 
-        // КУКУРУЗА
-        ShapelessRecipe cornRecipe = new ShapelessRecipe(
+        ShapelessRecipe cor = new ShapelessRecipe(
                 new NamespacedKey(this, "corn_recipe"),
                 corn()
         );
 
-        cornRecipe.addIngredient(Material.WHEAT);
-        cornRecipe.addIngredient(Material.WHEAT);
-        cornRecipe.addIngredient(Material.SUGAR_CANE);
-        cornRecipe.addIngredient(Material.YELLOW_DYE);
-        cornRecipe.addIngredient(Material.STICK);
+        cor.addIngredient(2, Material.WHEAT);
+        cor.addIngredient(Material.SUGAR_CANE);
+        cor.addIngredient(Material.YELLOW_DYE);
+        cor.addIngredient(Material.STICK);
 
-        Bukkit.addRecipe(cornRecipe);
+        Bukkit.addRecipe(cor);
 
-        // ЗОНТ
-        ShapedRecipe umbrellaRecipe = new ShapedRecipe(
+        ShapedRecipe ur = new ShapedRecipe(
                 new NamespacedKey(this, "umbrella_recipe"),
                 umbrella()
         );
 
-        umbrellaRecipe.shape(
-                "WWW",
-                " S ",
-                " S "
-        );
+        ur.shape("WWW", " S ", " S ");
+        ur.setIngredient('W', Material.RED_WOOL);
+        ur.setIngredient('S', Material.STICK);
 
-        umbrellaRecipe.setIngredient('W', Material.RED_WOOL);
-        umbrellaRecipe.setIngredient('S', Material.STICK);
+        Bukkit.addRecipe(ur);
 
-        Bukkit.addRecipe(umbrellaRecipe);
-
-        // ФОНАРИК
-        ShapedRecipe flashlightRecipe = new ShapedRecipe(
+        ShapedRecipe fr = new ShapedRecipe(
                 new NamespacedKey(this, "flashlight_recipe"),
                 flashlight()
         );
 
-        flashlightRecipe.shape(
-                " I ",
-                "RTG",
-                " I "
-        );
+        fr.shape(" I ", "RSG", " I ");
+        fr.setIngredient('I', Material.IRON_INGOT);
+        fr.setIngredient('R', Material.REDSTONE);
+        fr.setIngredient('S', Material.RESIN_BRICK);
+        fr.setIngredient('G', Material.GREEN_DYE);
 
-        flashlightRecipe.setIngredient('I', Material.IRON_INGOT);
-        flashlightRecipe.setIngredient('R', Material.REDSTONE);
-        flashlightRecipe.setIngredient('T', Material.TORCH);
-        flashlightRecipe.setIngredient('G', Material.GLASS);
+        Bukkit.addRecipe(fr);
 
-        Bukkit.addRecipe(flashlightRecipe);
-
-        // СЫР
-        ShapelessRecipe cheeseRecipe = new ShapelessRecipe(
+        ShapelessRecipe chr = new ShapelessRecipe(
                 new NamespacedKey(this, "cheese_recipe"),
                 cheese()
         );
 
-        cheeseRecipe.addIngredient(Material.MILK_BUCKET);
-        cheeseRecipe.addIngredient(Material.WHEAT);
-        cheeseRecipe.addIngredient(Material.SUGAR);
+        chr.addIngredient(Material.MILK_BUCKET);
+        chr.addIngredient(Material.WHEAT);
+        chr.addIngredient(Material.SUGAR);
 
-        Bukkit.addRecipe(cheeseRecipe);
+        Bukkit.addRecipe(chr);
 
-        // ПОМИДОР
-        ShapelessRecipe tomatoRecipe = new ShapelessRecipe(
+        ShapelessRecipe tr = new ShapelessRecipe(
                 new NamespacedKey(this, "tomato_recipe"),
                 tomato()
         );
 
-        tomatoRecipe.addIngredient(Material.BEETROOT);
-        tomatoRecipe.addIngredient(Material.RED_DYE);
-        tomatoRecipe.addIngredient(Material.WHEAT);
+        tr.addIngredient(Material.BEETROOT);
+        tr.addIngredient(Material.RED_DYE);
+        tr.addIngredient(Material.WHEAT);
 
-        Bukkit.addRecipe(tomatoRecipe);
-
-        getLogger().info("Все рецепты ItemsChaos зарегистрированы.");
+        Bukkit.addRecipe(tr);
     }
 
     // =====================================================
-    // COMMAND
+    // КОМАНДЫ
     // =====================================================
 
     @Override
@@ -279,6 +286,7 @@ public final class ItemsChaos extends JavaPlugin implements Listener {
             String label,
             String[] args
     ) {
+
         if (!command.getName().equalsIgnoreCase("itemschaos")) {
             return false;
         }
@@ -289,23 +297,20 @@ public final class ItemsChaos extends JavaPlugin implements Listener {
         }
 
         if (args.length < 2 || !args[0].equalsIgnoreCase("give")) {
-            sender.sendMessage("§cИспользование: /itemschaos give <предмет> [игрок]");
+            sender.sendMessage(
+                    "§cИспользование: /itemschaos give <предмет> [игрок]"
+            );
             return true;
         }
 
-        Player target;
+        Player target = args.length >= 3
+                ? Bukkit.getPlayerExact(args[2])
+                : sender instanceof Player p ? p : null;
 
-        if (args.length >= 3) {
-            target = Bukkit.getPlayerExact(args[2]);
-
-            if (target == null) {
-                sender.sendMessage("§cИгрок не найден.");
-                return true;
-            }
-        } else if (sender instanceof Player player) {
-            target = player;
-        } else {
-            sender.sendMessage("§cУкажите игрока.");
+        if (target == null) {
+            sender.sendMessage(
+                    "§cИгрок не найден. Укажите игрока, если команда выполняется из консоли."
+            );
             return true;
         }
 
@@ -321,247 +326,290 @@ public final class ItemsChaos extends JavaPlugin implements Listener {
         };
 
         if (item == null) {
-            sender.sendMessage("§cНеизвестный предмет.");
-            sender.sendMessage("§7bag, umbrella, flashlight, cabbage, corn, cheese, tomato");
+            sender.sendMessage(
+                    "§cНеизвестный предмет: bag, umbrella, flashlight, cabbage, corn, cheese, tomato"
+            );
             return true;
         }
 
-        target.getInventory().addItem(item);
+        Map<Integer, ItemStack> overflow =
+                target.getInventory().addItem(item);
 
-        sender.sendMessage("§aПредмет выдан игроку " + target.getName() + ".");
+        overflow.values().forEach(it ->
+                target.getWorld().dropItemNaturally(target.getLocation(), it)
+        );
+
+        sender.sendMessage(
+                "§aПредмет выдан игроку " + target.getName() + "."
+        );
+
         return true;
     }
 
     // =====================================================
-    // INTERACTIONS
+    // ВЗАИМОДЕЙСТВИЕ С ПРЕДМЕТАМИ
     // =====================================================
 
     @EventHandler
-    public void onInteract(PlayerInteractEvent event) {
-        if (event.getHand() != EquipmentSlot.HAND) {
+    public void onInteract(PlayerInteractEvent e) {
+
+        if (e.getHand() != EquipmentSlot.HAND) {
             return;
         }
 
-        Player player = event.getPlayer();
-        ItemStack item = event.getItem();
+        Player p = e.getPlayer();
+        ItemStack item = e.getItem();
 
         if (item == null) {
             return;
         }
 
         String id = getItemId(item);
+
         if (id == null) {
             return;
         }
 
-        Action action = event.getAction();
+        Action a = e.getAction();
 
-        if (id.equals("bag") &&
-                (action == Action.RIGHT_CLICK_AIR || action == Action.RIGHT_CLICK_BLOCK)) {
+        if (id.equals("bag")
+                && (a == Action.RIGHT_CLICK_AIR || a == Action.RIGHT_CLICK_BLOCK)) {
 
-            event.setCancelled(true);
-            openBag(player, item);
+            e.setCancelled(true);
+            openBag(p, item);
             return;
         }
 
-        if (id.equals("flashlight") &&
-                (action == Action.LEFT_CLICK_AIR || action == Action.LEFT_CLICK_BLOCK)) {
+        if (id.equals("flashlight")
+                && (a == Action.LEFT_CLICK_AIR || a == Action.LEFT_CLICK_BLOCK)) {
 
-            event.setCancelled(true);
-            useFlashlight(player);
+            e.setCancelled(true);
+            useFlashlight(p);
             return;
         }
 
-        if (action == Action.RIGHT_CLICK_BLOCK && event.getClickedBlock() != null) {
+        if (a == Action.RIGHT_CLICK_BLOCK && e.getClickedBlock() != null) {
 
-            if (id.equals("cabbage")) {
-                if (plantCabbage(player, event.getClickedBlock(), event.getBlockFace())) {
-                    event.setCancelled(true);
-                    consumeOne(player);
-                }
+            if (id.equals("cabbage")
+                    && plantCrop(p, e.getClickedBlock(), e.getBlockFace(), "cabbage")) {
+
+                e.setCancelled(true);
+                consumeOne(p);
                 return;
             }
 
-            if (id.equals("corn")) {
-                if (plantCorn(player, event.getClickedBlock(), event.getBlockFace())) {
-                    event.setCancelled(true);
-                    consumeOne(player);
-                }
+            if (id.equals("corn")
+                    && plantCrop(p, e.getClickedBlock(), e.getBlockFace(), "corn")) {
+
+                e.setCancelled(true);
+                consumeOne(p);
                 return;
             }
         }
 
-        if (id.equals("tomato") &&
-                (action == Action.RIGHT_CLICK_AIR || action == Action.RIGHT_CLICK_BLOCK)
-                && player.isSneaking()) {
+        if (id.equals("tomato")
+                && (a == Action.RIGHT_CLICK_AIR || a == Action.RIGHT_CLICK_BLOCK)
+                && p.isSneaking()) {
 
-            event.setCancelled(true);
+            e.setCancelled(true);
 
-            Snowball projectile = player.launchProjectile(Snowball.class);
-            projectile.setItem(new ItemStack(Material.RED_DYE));
-            projectile.setVelocity(player.getLocation().getDirection().multiply(1.5));
+            Snowball snow = p.launchProjectile(Snowball.class);
+            snow.setItem(new ItemStack(Material.RED_DYE));
+            snow.setVelocity(
+                    p.getLocation().getDirection().multiply(1.5)
+            );
 
-            consumeOne(player);
+            consumeOne(p);
         }
     }
 
-    private void consumeOne(Player player) {
-        ItemStack item = player.getInventory().getItemInMainHand();
+    private void consumeOne(Player p) {
+        ItemStack hand = p.getInventory().getItemInMainHand();
 
-        if (item.getAmount() <= 1) {
-            player.getInventory().setItemInMainHand(null);
+        if (hand.getAmount() <= 1) {
+            p.getInventory().setItemInMainHand(null);
         } else {
-            item.setAmount(item.getAmount() - 1);
+            hand.setAmount(hand.getAmount() - 1);
         }
     }
 
     // =====================================================
-    // BAG
+    // СУМКА
     // =====================================================
 
-    private void openBag(Player player, ItemStack bagItem) {
+    private void openBag(Player p, ItemStack bagItem) {
+
         if (!getConfig().getBoolean("bag.enabled", true)) {
             return;
         }
 
-        String bagId = bagItem.getItemMeta()
+        String id = bagItem.getItemMeta()
                 .getPersistentDataContainer()
                 .get(bagKey, PersistentDataType.STRING);
 
-        if (bagId == null) {
+        if (id == null) {
             return;
         }
 
-        Inventory inventory = Bukkit.createInventory(
-                null,
+        BagHolder holder = new BagHolder();
+
+        Inventory inv = Bukkit.createInventory(
+                holder,
                 9,
                 BAG_TITLE
         );
 
-        String path = "bags." + bagId;
+        holder.inventory = inv;
 
-        for (int slot = 0; slot < 9; slot++) {
-            ItemStack content = bagsData.getItemStack(path + "." + slot);
+        String path = "bags." + id;
+
+        for (int i = 0; i < 9; i++) {
+            ItemStack content = bagsData.getItemStack(path + "." + i);
 
             if (content != null && !isItem(content, "bag")) {
-                inventory.setItem(slot, content);
+                inv.setItem(i, content);
             }
         }
 
-        openBags.put(player.getUniqueId(), inventory);
-        openedBagIds.put(player.getUniqueId(), bagId);
+        openBags.put(p.getUniqueId(), inv);
+        openedBagIds.put(p.getUniqueId(), id);
 
-        player.openInventory(inventory);
+        p.openInventory(inv);
+    }
+
+    private boolean isBagView(InventoryView view) {
+        return view.getTopInventory().getHolder() instanceof BagHolder;
     }
 
     @EventHandler
-    public void onBagClick(InventoryClickEvent event) {
-        if (!BAG_TITLE.equals(event.getView().getTitle())) {
+    public void onBagClick(InventoryClickEvent e) {
+
+        if (!isBagView(e.getView())) {
             return;
         }
 
-        if (isItem(event.getCursor(), "bag")) {
-            event.setCancelled(true);
+        if (isItem(e.getCursor(), "bag")
+                || isItem(e.getCurrentItem(), "bag")) {
+
+            e.setCancelled(true);
+            return;
         }
 
-        if (event.getClick() == ClickType.NUMBER_KEY) {
-            ItemStack hotbar = event.getWhoClicked()
-                    .getInventory()
-                    .getItem(event.getHotbarButton());
+        if (e.getClick() == ClickType.NUMBER_KEY) {
 
-            if (isItem(hotbar, "bag")) {
-                event.setCancelled(true);
+            int slot = e.getHotbarButton();
+
+            if (slot >= 0
+                    && isItem(e.getWhoClicked().getInventory().getItem(slot), "bag")) {
+
+                e.setCancelled(true);
             }
         }
 
-        if (event.getAction() == InventoryAction.COLLECT_TO_CURSOR
-                && isItem(event.getCurrentItem(), "bag")) {
-            event.setCancelled(true);
-        }
+        if (e.getAction() == InventoryAction.COLLECT_TO_CURSOR
+                && isItem(e.getCurrentItem(), "bag")) {
 
-        if (event.getClickedInventory() != null
-                && event.getClickedInventory().equals(event.getView().getTopInventory())
-                && isItem(event.getCurrentItem(), "bag")) {
-            event.setCancelled(true);
+            e.setCancelled(true);
         }
     }
 
     @EventHandler
-    public void onBagDrag(InventoryDragEvent event) {
-        if (!BAG_TITLE.equals(event.getView().getTitle())) {
+    public void onBagDrag(InventoryDragEvent e) {
+
+        if (!isBagView(e.getView())) {
             return;
         }
 
-        if (isItem(event.getOldCursor(), "bag")) {
-            event.setCancelled(true);
+        if (isItem(e.getOldCursor(), "bag")) {
+            e.setCancelled(true);
+            return;
+        }
+
+        for (int raw : e.getRawSlots()) {
+
+            if (raw < 9
+                    && isItem(e.getView().getTopInventory().getItem(raw), "bag")) {
+
+                e.setCancelled(true);
+                return;
+            }
         }
     }
 
     @EventHandler
-    public void onBagClose(InventoryCloseEvent event) {
-        if (event.getPlayer() instanceof Player player) {
-            saveBag(player.getUniqueId());
+    public void onBagClose(InventoryCloseEvent e) {
+
+        if (e.getPlayer() instanceof Player p
+                && isBagView(e.getView())) {
+
+            saveBag(p.getUniqueId());
         }
     }
 
     private void saveBag(UUID playerId) {
-        Inventory inventory = openBags.remove(playerId);
-        String bagId = openedBagIds.remove(playerId);
 
-        if (inventory == null || bagId == null) {
+        Inventory inv = openBags.remove(playerId);
+        String id = openedBagIds.remove(playerId);
+
+        if (inv == null || id == null) {
             return;
         }
 
-        String path = "bags." + bagId;
+        String path = "bags." + id;
 
-        for (int slot = 0; slot < 9; slot++) {
-            bagsData.set(path + "." + slot, inventory.getItem(slot));
+        for (int i = 0; i < 9; i++) {
+            bagsData.set(path + "." + i, inv.getItem(i));
         }
 
         saveBags();
     }
 
     private void loadBags() {
-        bagsFile = new File(getDataFolder(), "bags.yml");
 
         if (!getDataFolder().exists()) {
             getDataFolder().mkdirs();
         }
+
+        bagsFile = new File(getDataFolder(), "bags.yml");
 
         bagsData = org.bukkit.configuration.file.YamlConfiguration
                 .loadConfiguration(bagsFile);
     }
 
     private void saveBags() {
+
         try {
             bagsData.save(bagsFile);
-        } catch (IOException exception) {
-            getLogger().severe("Ошибка сохранения сумок: " + exception.getMessage());
+        } catch (IOException ex) {
+            getLogger().severe(
+                    "Не удалось сохранить сумки: " + ex.getMessage()
+            );
         }
     }
 
     // =====================================================
-    // FLASHLIGHT
+    // ФОНАРИК
     // =====================================================
 
-    private void useFlashlight(Player player) {
+    private void useFlashlight(Player p) {
+
         if (!getConfig().getBoolean("flashlight.enabled", true)) {
             return;
         }
 
         int range = getConfig().getInt("flashlight.range", 12);
 
-        RayTraceResult result = player.getWorld().rayTraceBlocks(
-                player.getEyeLocation(),
-                player.getEyeLocation().getDirection(),
+        RayTraceResult r = p.getWorld().rayTraceBlocks(
+                p.getEyeLocation(),
+                p.getEyeLocation().getDirection(),
                 range
         );
 
-        if (result == null || result.getHitBlock() == null) {
+        if (r == null || r.getHitBlock() == null) {
             return;
         }
 
-        Block target = result.getHitBlock().getRelative(result.getHitBlockFace());
+        Block target = r.getHitBlock().getRelative(r.getHitBlockFace());
 
         if (!target.getType().isAir()) {
             return;
@@ -570,306 +618,490 @@ public final class ItemsChaos extends JavaPlugin implements Listener {
         target.setType(Material.LIGHT, false);
 
         Bukkit.getScheduler().runTaskLater(this, () -> {
+
             if (target.getType() == Material.LIGHT) {
                 target.setType(Material.AIR, false);
             }
+
         }, getConfig().getInt("flashlight.duration-ticks", 40));
     }
 
     // =====================================================
-    // CABBAGE
+    // ПОСАДКА РАСТЕНИЙ
     // =====================================================
 
-    private boolean plantCabbage(Player player, Block clicked, BlockFace face) {
-        if (!getConfig().getBoolean("cabbage.enabled", true)) {
+    private boolean plantCrop(
+            Player p,
+            Block clicked,
+            BlockFace face,
+            String type
+    ) {
+
+        if (!getConfig().getBoolean(type + ".enabled", true)
+                || clicked.getType() != Material.FARMLAND) {
+
             return false;
         }
 
-        if (clicked.getType() != Material.FARMLAND) {
+        Block spot = clicked.getRelative(face);
+
+        if (!spot.getType().isAir()
+                || crops.containsKey(spot.getLocation())) {
+
             return false;
         }
 
-        Block soil = clicked.getRelative(face);
+        int stage = 0;
 
-        if (!soil.getType().isAir()) {
+        UUID display = spawnCropDisplay(
+                spot.getLocation(),
+                type,
+                stage
+        );
+
+        if (display == null) {
             return false;
         }
 
-        soil.setType(Material.WHEAT, false);
+        crops.put(
+                spot.getLocation(),
+                new CropData(type, stage, display)
+        );
 
-        Ageable age = (Ageable) soil.getBlockData();
-        age.setAge(0);
-        soil.setBlockData(age, false);
+        saveCrops();
 
-        cabbageCrops.add(soil.getLocation());
+        p.sendMessage(
+                type.equals("cabbage")
+                        ? "§aВы посадили капусту."
+                        : "§aВы посадили кукурузу."
+        );
 
-        player.sendMessage("§aВы посадили капусту.");
         return true;
     }
 
-    @EventHandler
-    public void onCabbageBreak(BlockBreakEvent event) {
-        Block block = event.getBlock();
-        Location location = block.getLocation();
+    private UUID spawnCropDisplay(
+            Location blockLoc,
+            String type,
+            int stage
+    ) {
 
-        if (!cabbageCrops.contains(location)) {
+        World w = blockLoc.getWorld();
+
+        if (w == null) {
+            return null;
+        }
+
+        Location at = blockLoc.clone().add(0.5, 0.08, 0.5);
+
+        ItemDisplay display = w.spawn(
+                at,
+                ItemDisplay.class,
+                d -> {
+
+                    d.setItemStack(
+                            createItem(
+                                    type + "_stage_" + stage,
+                                    Material.PAPER,
+                                    type.equals("corn")
+                                            ? "Кукуруза"
+                                            : "Капуста"
+                            )
+                    );
+
+                    d.setItemDisplayTransform(
+                            ItemDisplay.ItemDisplayTransform.GROUND
+                    );
+
+                    d.setBillboard(Display.Billboard.FIXED);
+                    d.setGravity(false);
+                    d.setInvulnerable(true);
+
+                    d.getPersistentDataContainer().set(
+                            cropDisplayKey,
+                            PersistentDataType.STRING,
+                            type + "|"
+                                    + blockLoc.getBlockX() + "|"
+                                    + blockLoc.getBlockY() + "|"
+                                    + blockLoc.getBlockZ()
+                    );
+
+                    d.setPersistent(true);
+
+                    float scale = type.equals("corn") ? 0.75f : 0.85f;
+
+                    d.setTransformation(
+                            new org.bukkit.util.Transformation(
+                                    new Vector3f(0, 0, 0),
+                                    new Quaternionf(),
+                                    new Vector3f(scale, scale, scale),
+                                    new Quaternionf()
+                            )
+                    );
+                }
+        );
+
+        return display.getUniqueId();
+    }
+
+    @EventHandler(
+            priority = EventPriority.HIGHEST,
+            ignoreCancelled = true
+    )
+    public void onCropHit(EntityDamageByEntityEvent e) {
+
+        if (!(e.getEntity() instanceof ItemDisplay d)) {
             return;
         }
 
-        event.setDropItems(false);
-        cabbageCrops.remove(location);
+        String data = d.getPersistentDataContainer().get(
+                cropDisplayKey,
+                PersistentDataType.STRING
+        );
 
-        Ageable age = (Ageable) block.getBlockData();
-
-        if (age.getAge() < age.getMaximumAge()) {
+        if (data == null) {
             return;
         }
 
-        int min = getConfig().getInt("cabbage.min-drops", 2);
-        int max = getConfig().getInt("cabbage.max-drops", 3);
+        e.setCancelled(true);
 
-        int amount = random.nextInt(Math.max(1, max - min + 1)) + min;
+        if (!(e.getDamager() instanceof Player p)) {
+            return;
+        }
 
-        block.getWorld().dropItemNaturally(
-                block.getLocation(),
-                createStack(cabbage(), amount)
+        String[] parts = data.split("\\|");
+
+        if (parts.length != 4) {
+            return;
+        }
+
+        Location loc = new Location(
+                d.getWorld(),
+                Integer.parseInt(parts[1]),
+                Integer.parseInt(parts[2]),
+                Integer.parseInt(parts[3])
+        );
+
+        CropData crop = crops.get(loc);
+
+        if (crop == null) {
+            return;
+        }
+
+        if (crop.type.equals("cabbage")) {
+
+            if (crop.stage < 3) {
+                p.sendMessage("§cКапуста ещё не созрела.");
+                return;
+            }
+
+            int min = getConfig().getInt("cabbage.min-drops", 2);
+            int max = getConfig().getInt("cabbage.max-drops", 3);
+
+            drop(
+                    loc,
+                    cabbage(),
+                    Math.max(1, min)
+                            + random.nextInt(
+                                    Math.max(1, max - Math.max(1, min) + 1)
+                            )
+            );
+
+        } else {
+
+            int amount = Math.max(1, 3 - crop.stage);
+
+            drop(loc, corn(), amount);
+        }
+
+        removeCrop(loc);
+    }
+
+    private void drop(Location loc, ItemStack item, int amount) {
+
+        loc.getWorld().dropItemNaturally(
+                loc.clone().add(0.5, 0.3, 0.5),
+                stack(item, amount)
         );
     }
 
-    // =====================================================
-    // CORN
-    // =====================================================
+    private void removeCrop(Location loc) {
 
-    private boolean plantCorn(Player player, Block clicked, BlockFace face) {
-        if (!getConfig().getBoolean("corn.enabled", true)) {
-            return false;
-        }
+        CropData data = crops.remove(loc);
 
-        if (clicked.getType() != Material.FARMLAND) {
-            return false;
-        }
+        if (data != null && data.displayId != null) {
 
-        Block soil = clicked.getRelative(face);
+            Entity entity = Bukkit.getEntity(data.displayId);
 
-        if (!soil.getType().isAir()) {
-            return false;
-        }
-
-        soil.setType(Material.SUGAR_CANE, false);
-
-        Location base = soil.getLocation();
-        cornCrops.put(base, 1);
-
-        int min = getConfig().getInt("corn.growth-min-seconds", 120);
-        int max = getConfig().getInt("corn.growth-max-seconds", 180);
-
-        cornGrowthTimers.put(
-                base,
-                random.nextInt(Math.max(1, max - min + 1)) + min
-        );
-
-        player.sendMessage("§aВы посадили кукурузу.");
-        return true;
-    }
-
-    @EventHandler
-    public void onCornBreak(BlockBreakEvent event) {
-        Block block = event.getBlock();
-
-        if (block.getType() != Material.SUGAR_CANE) {
-            return;
-        }
-
-        Location base = findCornBase(block);
-
-        if (base == null) {
-            return;
-        }
-
-        int height = cornCrops.getOrDefault(base, 1);
-        int amount = height - (block.getY() - base.getBlockY());
-
-        event.setDropItems(false);
-
-        for (int y = base.getBlockY(); y < base.getBlockY() + height; y++) {
-            Block part = base.getWorld().getBlockAt(
-                    base.getBlockX(),
-                    y,
-                    base.getBlockZ()
-            );
-
-            if (part.getType() == Material.SUGAR_CANE) {
-                part.setType(Material.AIR, false);
+            if (entity != null) {
+                entity.remove();
             }
         }
 
-        cornCrops.remove(base);
-        cornGrowthTimers.remove(base);
-
-        if (amount > 0) {
-            block.getWorld().dropItemNaturally(
-                    block.getLocation(),
-                    createStack(corn(), amount)
-            );
-        }
-    }
-
-    private Location findCornBase(Block block) {
-        int maxHeight = getConfig().getInt("corn.max-height", 3);
-
-        for (int y = 0; y < maxHeight; y++) {
-            Location possible = block.getLocation().clone().subtract(0, y, 0);
-
-            if (cornCrops.containsKey(possible)) {
-                return possible;
-            }
-        }
-
-        return null;
+        saveCrops();
     }
 
     // =====================================================
-    // CROP GROWTH
+    // РОСТ РАСТЕНИЙ
     // =====================================================
 
     private void startCropGrowth() {
+
         new BukkitRunnable() {
+
             @Override
             public void run() {
-                growCorn();
-                growCabbage();
+                growCrops();
             }
+
         }.runTaskTimer(this, 20L, 20L);
     }
 
-    private void growCorn() {
-        if (!getConfig().getBoolean("corn.enabled", true)) {
-            return;
-        }
+    private void growCrops() {
 
-        int maxHeight = getConfig().getInt("corn.max-height", 3);
+        for (Location loc : new HashSet<>(crops.keySet())) {
 
-        for (Location base : new HashSet<>(cornCrops.keySet())) {
-            if (!base.getWorld().isChunkLoaded(
-                    base.getBlockX() >> 4,
-                    base.getBlockZ() >> 4
-            )) {
+            if (loc.getWorld() == null
+                    || !loc.getWorld().isChunkLoaded(
+                            loc.getBlockX() >> 4,
+                            loc.getBlockZ() >> 4
+                    )) {
+
                 continue;
             }
 
-            int height = cornCrops.getOrDefault(base, 1);
-            int timer = cornGrowthTimers.getOrDefault(base, 120);
+            CropData c = crops.get(loc);
 
-            if (height >= maxHeight) {
+            if (c == null) {
                 continue;
             }
+
+            int max = c.type.equals("corn") ? 2 : 3;
+
+            int intervalMin = c.type.equals("corn")
+                    ? getConfig().getInt("corn.growth-min-seconds", 120)
+                    : getConfig().getInt("cabbage.growth-min-seconds", 90);
+
+            int intervalMax = c.type.equals("corn")
+                    ? getConfig().getInt("corn.growth-max-seconds", 180)
+                    : getConfig().getInt("cabbage.growth-max-seconds", 150);
+
+            String timerPath = "crop-timers."
+                    + loc.getWorld().getName() + "."
+                    + loc.getBlockX() + "."
+                    + loc.getBlockY() + "."
+                    + loc.getBlockZ();
+
+            int timer = cropsData.getInt(
+                    timerPath,
+                    random.nextInt(
+                            Math.max(1, intervalMax - intervalMin + 1)
+                    ) + intervalMin
+            );
 
             timer--;
 
             if (timer > 0) {
-                cornGrowthTimers.put(base, timer);
+                cropsData.set(timerPath, timer);
                 continue;
             }
 
-            Block top = base.getWorld().getBlockAt(
-                    base.getBlockX(),
-                    base.getBlockY() + height,
-                    base.getBlockZ()
-            );
+            if (c.stage < max) {
 
-            if (top.getType().isAir()) {
-                top.setType(Material.SUGAR_CANE, false);
-                cornCrops.put(base, height + 1);
+                c.stage++;
+
+                Entity old = Bukkit.getEntity(c.displayId);
+
+                if (old != null) {
+                    old.remove();
+                }
+
+                c.displayId = spawnCropDisplay(
+                        loc,
+                        c.type,
+                        c.stage
+                );
+
+                cropsData.set(
+                        timerPath,
+                        random.nextInt(
+                                Math.max(1, intervalMax - intervalMin + 1)
+                        ) + intervalMin
+                );
+
+                saveCrops();
+            }
+        }
+    }
+
+    private void loadCrops() {
+
+        cropsFile = new File(getDataFolder(), "crops.yml");
+
+        cropsData = org.bukkit.configuration.file.YamlConfiguration
+                .loadConfiguration(cropsFile);
+
+        if (!cropsData.isConfigurationSection("crops")) {
+            return;
+        }
+
+        for (String key : cropsData
+                .getConfigurationSection("crops")
+                .getKeys(false)) {
+
+            String base = "crops." + key;
+
+            String world = cropsData.getString(base + ".world");
+            World w = Bukkit.getWorld(world);
+
+            if (w == null) {
+                continue;
             }
 
-            int min = getConfig().getInt("corn.growth-min-seconds", 120);
-            int max = getConfig().getInt("corn.growth-max-seconds", 180);
+            Location loc = new Location(
+                    w,
+                    cropsData.getInt(base + ".x"),
+                    cropsData.getInt(base + ".y"),
+                    cropsData.getInt(base + ".z")
+            );
 
-            cornGrowthTimers.put(
-                    base,
-                    random.nextInt(Math.max(1, max - min + 1)) + min
+            String type = cropsData.getString(
+                    base + ".type",
+                    "cabbage"
+            );
+
+            int stage = cropsData.getInt(base + ".stage", 0);
+
+            crops.put(
+                    loc,
+                    new CropData(type, stage, null)
             );
         }
     }
 
-    private void growCabbage() {
-        for (Location location : new HashSet<>(cabbageCrops)) {
-            if (!location.getWorld().isChunkLoaded(
-                    location.getBlockX() >> 4,
-                    location.getBlockZ() >> 4
-            )) {
+    private void restoreCropDisplays() {
+
+        for (Map.Entry<Location, CropData> entry : crops.entrySet()) {
+
+            Location loc = entry.getKey();
+            CropData c = entry.getValue();
+
+            if (loc.getWorld() == null
+                    || !loc.getWorld().isChunkLoaded(
+                            loc.getBlockX() >> 4,
+                            loc.getBlockZ() >> 4
+                    )) {
+
                 continue;
             }
 
-            Block block = location.getBlock();
+            UUID id = spawnCropDisplay(
+                    loc,
+                    c.type,
+                    c.stage
+            );
 
-            if (block.getType() != Material.WHEAT) {
-                cabbageCrops.remove(location);
-                continue;
-            }
+            c.displayId = id;
+        }
+    }
 
-            Ageable age = (Ageable) block.getBlockData();
+    private void saveCrops() {
 
-            if (age.getAge() < age.getMaximumAge() && random.nextInt(8) == 0) {
-                age.setAge(age.getAge() + 1);
-                block.setBlockData(age, false);
-            }
+        if (cropsData == null || cropsFile == null) {
+            return;
+        }
+
+        cropsData.set("crops", null);
+
+        int i = 0;
+
+        for (Map.Entry<Location, CropData> en : crops.entrySet()) {
+
+            Location l = en.getKey();
+            CropData c = en.getValue();
+
+            String p = "crops." + i++;
+
+            cropsData.set(p + ".world", l.getWorld().getName());
+            cropsData.set(p + ".x", l.getBlockX());
+            cropsData.set(p + ".y", l.getBlockY());
+            cropsData.set(p + ".z", l.getBlockZ());
+
+            cropsData.set(p + ".type", c.type);
+            cropsData.set(p + ".stage", c.stage);
+        }
+
+        try {
+            cropsData.save(cropsFile);
+        } catch (IOException ex) {
+            getLogger().severe(
+                    "Не удалось сохранить растения: " + ex.getMessage()
+            );
         }
     }
 
     // =====================================================
-    // FOOD
+    // ЕДА
     // =====================================================
 
     @EventHandler
-    public void onFoodConsume(PlayerItemConsumeEvent event) {
-        String id = getItemId(event.getItem());
+    public void onFoodConsume(PlayerItemConsumeEvent e) {
+
+        String id = getItemId(e.getItem());
 
         if (id == null) {
             return;
         }
 
-        Player player = event.getPlayer();
+        Player p = e.getPlayer();
 
         switch (id) {
+
             case "cabbage" -> {
-                player.setFoodLevel(Math.min(20, player.getFoodLevel() + 3));
-                player.setSaturation(Math.min(20, player.getSaturation() + 2));
+                p.setFoodLevel(Math.min(20, p.getFoodLevel() + 3));
+                p.setSaturation(Math.min(20, p.getSaturation() + 2));
             }
+
             case "corn" -> {
-                player.setFoodLevel(Math.min(20, player.getFoodLevel() + 4));
-                player.setSaturation(Math.min(20, player.getSaturation() + 3));
+                p.setFoodLevel(Math.min(20, p.getFoodLevel() + 4));
+                p.setSaturation(Math.min(20, p.getSaturation() + 3));
             }
+
             case "cheese" -> {
-                player.setFoodLevel(Math.min(20, player.getFoodLevel() + 6));
-                player.setSaturation(Math.min(20, player.getSaturation() + 5));
+                p.setFoodLevel(Math.min(20, p.getFoodLevel() + 6));
+                p.setSaturation(Math.min(20, p.getSaturation() + 5));
             }
+
             case "tomato" -> {
-                player.setFoodLevel(Math.min(20, player.getFoodLevel() + 2));
-                player.setSaturation(Math.min(20, player.getSaturation() + 1));
+                p.setFoodLevel(Math.min(20, p.getFoodLevel() + 2));
+                p.setSaturation(Math.min(20, p.getSaturation() + 1));
             }
         }
     }
 
     // =====================================================
-    // PLAYER HEADS
+    // ГОЛОВЫ ИГРОКОВ
     // =====================================================
 
     @EventHandler(priority = EventPriority.HIGHEST)
-    public void onPlayerDeath(PlayerDeathEvent event) {
+    public void onPlayerDeath(PlayerDeathEvent e) {
+
         if (!getConfig().getBoolean("player-heads.enabled", true)) {
             return;
         }
 
-        double chance = getConfig().getDouble("player-heads.drop-chance", 100);
+        double chance = getConfig().getDouble(
+                "player-heads.drop-chance",
+                100
+        );
 
         if (random.nextDouble() * 100 > chance) {
             return;
         }
 
-        Player dead = event.getEntity();
+        Player dead = e.getEntity();
 
         ItemStack head = new ItemStack(Material.PLAYER_HEAD);
+
         SkullMeta meta = (SkullMeta) head.getItemMeta();
 
         meta.setOwningPlayer(dead);
@@ -877,16 +1109,6 @@ public final class ItemsChaos extends JavaPlugin implements Listener {
 
         head.setItemMeta(meta);
 
-        event.getDrops().add(head);
-    }
-
-    // =====================================================
-    // UTILS
-    // =====================================================
-
-    private ItemStack createStack(ItemStack item, int amount) {
-        ItemStack stack = item.clone();
-        stack.setAmount(amount);
-        return stack;
+        e.getDrops().add(head);
     }
 }
