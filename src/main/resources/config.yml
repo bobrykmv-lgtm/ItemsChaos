@@ -1,9 +1,4 @@
-settings:
-  debug: false
-
-bag:
-  slots: 9
-  max-stack-size: 64
+# Настройки ItemsChaos
 
 cabbage:
   enabled: true
@@ -16,20 +11,24 @@ corn:
   growth-min-seconds: 120
   growth-max-seconds: 180
 
+bag:
+  enabled: true
+  slots: 9
+  max-stack-size: 64
+
 flashlight:
   enabled: true
-  range: 12
-  light-duration: 3
 
 umbrella:
   enabled: true
 
+cheese:
+  enabled: true
+
 tomato:
   enabled: true
-  hunger: 2
-  throw-with-sneak: true
+  throwable: true
 
-heads:
+player-heads:
   enabled: true
-  drop-chance: 1.0
-  drop-on-player-death: true
+  drop-chance: 100
