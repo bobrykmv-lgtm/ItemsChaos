@@ -1,0 +1,35 @@
+settings:
+  debug: false
+
+bag:
+  slots: 9
+  max-stack-size: 64
+
+cabbage:
+  enabled: true
+  min-drops: 2
+  max-drops: 3
+
+corn:
+  enabled: true
+  max-height: 3
+  growth-min-seconds: 120
+  growth-max-seconds: 180
+
+flashlight:
+  enabled: true
+  range: 12
+  light-duration: 3
+
+umbrella:
+  enabled: true
+
+tomato:
+  enabled: true
+  hunger: 2
+  throw-with-sneak: true
+
+heads:
+  enabled: true
+  drop-chance: 1.0
+  drop-on-player-death: true
