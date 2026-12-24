@@ -1,9 +1,25 @@
-# Настройки ItemsChaos
+general:
+  language: ru
+
+bag:
+  enabled: true
+  slots: 9
+  max-stack-size: 64
+  allow-nested-bags: false
+
+umbrella:
+  enabled: true
+
+flashlight:
+  enabled: true
+  range: 12
+  duration-ticks: 40
 
 cabbage:
   enabled: true
   min-drops: 2
   max-drops: 3
+  growth-enabled: true
 
 corn:
   enabled: true
@@ -11,24 +27,15 @@ corn:
   growth-min-seconds: 120
   growth-max-seconds: 180
 
-bag:
+tomato:
   enabled: true
-  slots: 9
-  max-stack-size: 64
-
-flashlight:
-  enabled: true
-
-umbrella:
-  enabled: true
+  throwable: true
+  damage: 1.0
 
 cheese:
   enabled: true
 
-tomato:
-  enabled: true
-  throwable: true
-
 player-heads:
   enabled: true
   drop-chance: 100
+  use-player-skin: true
