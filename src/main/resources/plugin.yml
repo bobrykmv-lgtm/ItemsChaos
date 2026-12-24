@@ -1,6 +1,17 @@
 name: ItemsChaos
-version: 1.0.0
+version: '${version}'
 main: gg.chaossmp.itemschaos.ItemsChaos
 api-version: '1.21'
 author: ChaosSMP
 description: Кастомные предметы и механики ChaosSMP
+
+commands:
+  itemschaos:
+    description: Управление предметами ItemsChaos
+    usage: /itemschaos give <предмет> [игрок]
+    permission: itemschaos.admin
+
+permissions:
+  itemschaos.admin:
+    description: Управление предметами ItemsChaos
+    default: op
